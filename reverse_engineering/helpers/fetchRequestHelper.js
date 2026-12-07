@@ -16,6 +16,7 @@ const { batchProcessFile } = require('./fileHelper');
 const {
 	COMMAND_EXECUTION_STATUS,
 	REQUEST_TIMEOUT_MESSAGE,
+	QUEUED_COMMAND_TIMEOUT_MESSAGE,
 	FIELD_METADATA_COLUMN_BATCH_SIZE,
 	SPARK_LANGUAGE,
 } = require('../../shared/constants');
@@ -23,8 +24,13 @@ const { prepareName } = require('../../shared/general');
 const BATCH_SIZE = 5000;
 
 const COMMAND_EXECUTION_MAX_DELAY = 3000;
+const QUEUED_COMMAND_MAX_WAIT = 60 * 60 * 1000; // 1 hour
+
+// oxlint-disable-next-line no-control-regex
+const ANSI_COLOR_CODE_REGEX = /\u001B\[[0-9;]*m/gu;
 
 let activeContexts = {};
+let pendingContexts = {};
 
 const fetch = (query, options, attempts = 10) => {
 	let { timeout, logger, ...fetchOptions } = options || {};
@@ -501,8 +507,8 @@ const stringifyErrorMessage = err => {
 	if (typeof err === 'string') {
 		return err;
 	}
-	if (typeof err === 'object' && err.message != null) {
-		return String(err.message);
+	if (typeof err === 'object' && (err.details ?? err.message) != null) {
+		return String(err.details ?? err.message);
 	}
 	try {
 		return JSON.stringify(err);
@@ -827,6 +833,17 @@ const createContext = (connectionInfo, language) => {
 	if (activeContexts[language]) {
 		return Promise.resolve(activeContexts[language].id);
 	}
+
+	if (!pendingContexts[language]) {
+		pendingContexts[language] = requestContext(connectionInfo, language).finally(() => {
+			pendingContexts = _.omit(pendingContexts, language);
+		});
+	}
+
+	return pendingContexts[language];
+};
+
+const requestContext = (connectionInfo, language) => {
 	const query = connectionInfo.host + '/api/1.2/contexts/create';
 	const body = JSON.stringify({
 		language,
@@ -926,41 +943,58 @@ const runCommand = ({ connectionInfo, contextId, command, language, logger }) =>
 			const options = getRequestOptions(connectionInfo);
 			const request = () => getCommandExecutionResult({ query, options, commandOptions });
 
-			const extraAttempts = 3;
-			// The number of allowed requests within the preconfigured timeout (from global RE `queryRequestTimeout` option)
-			const numOfAttempts = Math.round(options.timeout / COMMAND_EXECUTION_MAX_DELAY) + extraAttempts;
+			// The query timeout (from global RE `queryRequestTimeout` option) applies to the command's own run time:
+			// time spent queued behind other commands of the context does not count against it.
+			const runTimeout = options.timeout;
+			const sentAt = Date.now();
+
+			let runningSince;
 
 			const retry = (err, attemptNum) => {
-				if (attemptNum === numOfAttempts) {
-					logger.log('info', `max retries (${numOfAttempts}) exceeded`, 'API command progress');
+				if (!notFinishedJob(err)) {
 					return false;
 				}
 
-				if (notFinishedJob(err)) {
-					// log each 10 iteration
-					if (attemptNum % 10 === 0) {
-						const message = `Command ID: ${commandId}, status: ${err.message}, retry count: ${attemptNum}`;
-						logger.log('info', message, 'API command progress');
-					}
+				const now = Date.now();
 
-					return true;
+				if (err.message === COMMAND_EXECUTION_STATUS.RUNNING && !runningSince) {
+					runningSince = now;
 				}
+
+				const logBlock = 'API command progress';
+
+				if (runningSince && runTimeout && now - runningSince > runTimeout) {
+					logger.log('info', `Command ID: ${commandId}, run time exceeded`, logBlock);
+					return false;
+				}
+
+				if (!runningSince && now - sentAt > QUEUED_COMMAND_MAX_WAIT) {
+					logger.log('info', `Command ID: ${commandId}, queue time exceeded`, logBlock);
+					return false;
+				}
+
+				// log each 10 iteration
+				if (attemptNum % 10 === 0) {
+					const message = `Command ID: ${commandId}, status: ${err.message}, retry count: ${attemptNum}`;
+					logger.log('info', message, logBlock);
+				}
+
+				return true;
 			};
 
 			return backOff(request, {
 				// the job, usually, not available immediately
 				delayFirstAttempt: true,
 				maxDelay: COMMAND_EXECUTION_MAX_DELAY,
-				numOfAttempts,
+				numOfAttempts: Infinity,
 				retry,
-			});
-		})
-		.catch(err => {
-			if (notFinishedJob(err)) {
-				throw new Error(REQUEST_TIMEOUT_MESSAGE);
-			}
+			}).catch(err => {
+				if (notFinishedJob(err)) {
+					throw new Error(runningSince ? REQUEST_TIMEOUT_MESSAGE : QUEUED_COMMAND_TIMEOUT_MESSAGE);
+				}
 
-			throw err;
+				throw err;
+			});
 		});
 };
 
@@ -1007,6 +1041,18 @@ const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql
 	});
 };
 
+// Databricks returns Python/JVM tracebacks with terminal colors: keep only the text of the last exception
+const getReadableCommandError = (text = '') => {
+	const cleanText = String(text).replaceAll(ANSI_COLOR_CODE_REGEX, '').split('JVM stacktrace:')[0];
+	const exceptionLines = [...cleanText.matchAll(/^\w+(?:Exception|Error): (.+)$/gmu)];
+
+	if (!exceptionLines.length) {
+		return cleanText.trim();
+	}
+
+	return exceptionLines.at(-1)[1].trim();
+};
+
 const getCommandExecutionErrorDetail = body => {
 	const error = body?.results;
 	if (error) {
@@ -1042,8 +1088,11 @@ const getCommandExecutionResult = ({ query, options, commandOptions }) => {
 
 			if (body.status === COMMAND_EXECUTION_STATUS.FINISHED && body.results !== null) {
 				if (body.results.resultType === 'error') {
+					const details = body.results.data || body.results.cause;
+
 					throw {
-						message: body.results.data || body.results.cause,
+						message: getReadableCommandError(details),
+						details,
 						code: '',
 						description: commandOptions,
 					};
@@ -1052,8 +1101,11 @@ const getCommandExecutionResult = ({ query, options, commandOptions }) => {
 			}
 
 			if (body.status === COMMAND_EXECUTION_STATUS.ERROR) {
+				const details = getCommandExecutionErrorDetail(body);
+
 				throw {
-					message: getCommandExecutionErrorDetail(body),
+					message: getReadableCommandError(details),
+					details,
 					code: '',
 					description: commandOptions,
 				};
