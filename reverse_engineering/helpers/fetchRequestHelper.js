@@ -26,6 +26,9 @@ const BATCH_SIZE = 5000;
 const COMMAND_EXECUTION_MAX_DELAY = 3000;
 const QUEUED_COMMAND_MAX_WAIT = 60 * 60 * 1000; // 1 hour
 
+// oxlint-disable-next-line no-control-regex
+const ANSI_COLOR_CODE_REGEX = /\u001B\[[0-9;]*m/gu;
+
 let activeContexts = {};
 let pendingContexts = {};
 
@@ -504,8 +507,8 @@ const stringifyErrorMessage = err => {
 	if (typeof err === 'string') {
 		return err;
 	}
-	if (typeof err === 'object' && err.message != null) {
-		return String(err.message);
+	if (typeof err === 'object' && (err.details ?? err.message) != null) {
+		return String(err.details ?? err.message);
 	}
 	try {
 		return JSON.stringify(err);
@@ -1038,6 +1041,18 @@ const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql
 	});
 };
 
+// Databricks returns Python/JVM tracebacks with terminal colors: keep only the text of the last exception
+const getReadableCommandError = (text = '') => {
+	const cleanText = String(text).replaceAll(ANSI_COLOR_CODE_REGEX, '').split('JVM stacktrace:')[0];
+	const exceptionLines = [...cleanText.matchAll(/^\w+(?:Exception|Error): (.+)$/gmu)];
+
+	if (!exceptionLines.length) {
+		return cleanText.trim();
+	}
+
+	return exceptionLines.at(-1)[1].trim();
+};
+
 const getCommandExecutionErrorDetail = body => {
 	const error = body?.results;
 	if (error) {
@@ -1073,8 +1088,11 @@ const getCommandExecutionResult = ({ query, options, commandOptions }) => {
 
 			if (body.status === COMMAND_EXECUTION_STATUS.FINISHED && body.results !== null) {
 				if (body.results.resultType === 'error') {
+					const details = body.results.data || body.results.cause;
+
 					throw {
-						message: body.results.data || body.results.cause,
+						message: getReadableCommandError(details),
+						details,
 						code: '',
 						description: commandOptions,
 					};
@@ -1083,8 +1101,11 @@ const getCommandExecutionResult = ({ query, options, commandOptions }) => {
 			}
 
 			if (body.status === COMMAND_EXECUTION_STATUS.ERROR) {
+				const details = getCommandExecutionErrorDetail(body);
+
 				throw {
-					message: getCommandExecutionErrorDetail(body),
+					message: getReadableCommandError(details),
+					details,
 					code: '',
 					description: commandOptions,
 				};
