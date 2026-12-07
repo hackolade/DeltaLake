@@ -109,9 +109,18 @@ const getDatabaseCollectionNames = async (connectionInfo, sparkVersion, logger) 
 		? [connectionInfo.databaseName]
 		: await fetchRequestHelper.fetchClusterDatabasesNames({ connectionInfo, logger });
 
-	return await async.mapLimit(databasesNames, 30, async dbName => {
+	const databases = await async.mapLimit(databasesNames, 30, async dbName => {
+		let tablesResult;
+
+		try {
+			tablesResult = await fetchRequestHelper.fetchClusterTablesNames({ dbName, connectionInfo, logger });
+		} catch (error) {
+			// schema, listed by the catalog, can still be unreadable (removed, not shared with this workspace, no access)
+			logger.log('warning', { error }, `Schema ${dbName} skipped: ${error.message}`);
+			return { dbName, error };
+		}
+
 		const { views, viewNames } = await getDatabaseViewNames(dbName, connectionInfo, sparkVersion, logger);
-		const tablesResult = await fetchRequestHelper.fetchClusterTablesNames({ dbName, connectionInfo, logger });
 		const tables = tablesResult.reduce((databaseTables, [dbName, tableName]) => {
 			if (viewNames.includes(tableName)) {
 				return databaseTables;
@@ -127,6 +136,14 @@ const getDatabaseCollectionNames = async (connectionInfo, sparkVersion, logger) 
 			isEmpty: _.isEmpty(dbCollections),
 		};
 	});
+
+	const readableDatabases = databases.filter(database => !database.error);
+
+	if (databases.length > 0 && !readableDatabases.length) {
+		throw databases[0].error;
+	}
+
+	return readableDatabases;
 };
 
 const getClusterStateInfo = async (connectionInfo, logger) => {
