@@ -17,6 +17,9 @@ const QUEUED_COMMAND_TIMEOUT_MESSAGE =
 /** How many columns to pull nullable/index metadata per Python command (avoids “Results too large”). */
 const FIELD_METADATA_COLUMN_BATCH_SIZE = 12;
 
+/** How many tables to read field metadata for per Python command, so that each command stays within the query timeout. */
+const FIELD_METADATA_TABLE_GROUP_SIZE = 100;
+
 /** Truncate long strings in Spark field metadata when serializing indexes (per batch). */
 const FIELD_METADATA_STRING_MAX = 4000;
 
@@ -30,6 +33,7 @@ module.exports = {
 	REQUEST_TIMEOUT_MESSAGE,
 	QUEUED_COMMAND_TIMEOUT_MESSAGE,
 	FIELD_METADATA_COLUMN_BATCH_SIZE,
+	FIELD_METADATA_TABLE_GROUP_SIZE,
 	FIELD_METADATA_STRING_MAX,
 	SPARK_LANGUAGE,
 };

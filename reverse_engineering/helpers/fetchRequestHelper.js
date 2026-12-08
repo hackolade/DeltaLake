@@ -10,7 +10,7 @@ const {
 	getTableSchemaColumnsForDdlFallback,
 	getViewNamesCommand,
 } = require('./pythonScriptGeneratorHelper');
-const { prepareNamesForInsertionIntoScalaCode, removeParentheses } = require('./utils');
+const { splitTableAndViewNames, removeParentheses } = require('./utils');
 const { generateSamplesScript } = require('../../forward_engineering/sampleGeneration/sampleGenerationService');
 const { batchProcessFile } = require('./fileHelper');
 const {
@@ -18,6 +18,7 @@ const {
 	REQUEST_TIMEOUT_MESSAGE,
 	QUEUED_COMMAND_TIMEOUT_MESSAGE,
 	FIELD_METADATA_COLUMN_BATCH_SIZE,
+	FIELD_METADATA_TABLE_GROUP_SIZE,
 	SPARK_LANGUAGE,
 } = require('../../shared/constants');
 const { prepareName } = require('../../shared/general');
@@ -540,6 +541,7 @@ const mergeTableFieldBatches = partials =>
 	partials.reduce(
 		(acc, partial) => ({
 			name: partial.name,
+			metadataError: acc.metadataError || partial.metadataError,
 			nullableMap: { ...acc.nullableMap, ...partial.nullableMap },
 			indexes: { ...acc.indexes, ...partial.indexes },
 		}),
@@ -600,7 +602,7 @@ const fetchClusterFieldMetadataInBatches = async ({ columnPlan, connectionInfo, 
 	return clusterData;
 };
 
-const fetchFieldMetadataBatched = async (namesJoined, connectionInfo, logger, previousData = {}) => {
+const fetchFieldMetadataBatched = async (namesJoined, connectionInfo, logger) => {
 	const columnListCommand = getClusterColumnNames(namesJoined);
 
 	logger.log(
@@ -635,27 +637,17 @@ const fetchFieldMetadataBatched = async (namesJoined, connectionInfo, logger, pr
 
 	logger.log('info', '', 'Finished retrieving table field metadata (batched).');
 
-	return mergeChunksOfData(previousData, clusterData);
+	return clusterData;
 };
 
-const fetchFieldMetadata = async (databasesNames, collectionsNames, connectionInfo, logger, previousData = {}) => {
-	const { tableNames, dbNames } = prepareNamesForInsertionIntoScalaCode(databasesNames, collectionsNames);
-
-	const tableNamesJoined = tableNames.join(', ');
-	const dbNamesJoined = dbNames.join(', ');
-
-	const namesJoined = {
-		tablesNames: tableNamesJoined,
-		databasesNames: dbNamesJoined,
-	};
-
+const fetchFieldMetadataInOneCommand = async (namesJoined, connectionInfo, logger) => {
 	try {
 		const getFullClusterInfoCommand = getClusterData(namesJoined);
 
 		logger.log(
 			'info',
 			'',
-			`Start retrieving tables info: \nDatabases: ${dbNames.join(', ')} \nTables: ${tableNames.join(', ')}`,
+			`Start retrieving tables info: \nDatabases: ${namesJoined.databasesNames} \nTables: ${namesJoined.tablesNames}`,
 		);
 
 		const rawOutput = await executeCommand({
@@ -669,14 +661,14 @@ const fetchFieldMetadata = async (databasesNames, collectionsNames, connectionIn
 
 		if (isNotebookOutputTruncation(str)) {
 			logger.log('info', '', 'Cluster field metadata output truncated; using batched retrieval.');
-			return fetchFieldMetadataBatched(namesJoined, connectionInfo, logger, previousData);
+			return fetchFieldMetadataBatched(namesJoined, connectionInfo, logger);
 		}
 
 		try {
 			const parsed = JSON.parse(str);
 			logger.log('info', '', 'Finished retrieving table field metadata (single command).');
 
-			return mergeChunksOfData(previousData, parsed);
+			return parsed;
 		} catch (parseError) {
 			logger.log(
 				'warning',
@@ -684,7 +676,7 @@ const fetchFieldMetadata = async (databasesNames, collectionsNames, connectionIn
 				'Single-pass metadata JSON parse failed; using batched retrieval.',
 			);
 
-			return fetchFieldMetadataBatched(namesJoined, connectionInfo, logger, previousData);
+			return fetchFieldMetadataBatched(namesJoined, connectionInfo, logger);
 		}
 	} catch (error) {
 		const msg = stringifyErrorMessage(error);
@@ -694,18 +686,66 @@ const fetchFieldMetadata = async (databasesNames, collectionsNames, connectionIn
 				{ message: msg.slice(0, 300) },
 				'Single-pass cluster metadata failed; using batched retrieval.',
 			);
-			return fetchFieldMetadataBatched(namesJoined, connectionInfo, logger, previousData);
+			return fetchFieldMetadataBatched(namesJoined, connectionInfo, logger);
 		}
 		throw error;
 	}
 };
 
-const mergeChunksOfData = (leftObj, rightObj) => {
-	return _.mergeWith(leftObj, rightObj, (objValue, srcValue) => {
-		if (Array.isArray(objValue) && Array.isArray(srcValue)) {
-			return objValue.concat(srcValue);
+/**
+ * When the command of a group fails (a timeout, for example), its tables are read again one by one,
+ * so that only the tables that cannot be read lose their metadata.
+ */
+const fetchTablesFieldMetadata = async ({ dbName, tableNames, connectionInfo, logger }) => {
+	const namesJoined = {
+		databasesNames: `"${dbName}"`,
+		tablesNames: `"${dbName}": [${tableNames.map(tableName => `"${tableName}"`).join(', ')}]`,
+	};
+
+	try {
+		const metadata = await fetchFieldMetadataInOneCommand(namesJoined, connectionInfo, logger);
+
+		return metadata[dbName] ?? [];
+	} catch (error) {
+		const message = stringifyErrorMessage(error);
+
+		if (tableNames.length === 1) {
+			return [{ name: tableNames[0], nullableMap: {}, indexes: {}, metadataError: message }];
 		}
-	});
+
+		logger.log('warning', { message, dbName }, 'Table field metadata failed; retrying one table at a time.');
+
+		const tables = await async.mapLimit(tableNames, 10, async tableName =>
+			fetchTablesFieldMetadata({ dbName, tableNames: [tableName], connectionInfo, logger }),
+		);
+
+		return tables.flat();
+	}
+};
+
+const fetchFieldMetadata = async (databasesNames, collectionsNames, connectionInfo, logger) => {
+	const groups = databasesNames.flatMap(dbName =>
+		_.chunk(splitTableAndViewNames(collectionsNames[dbName]).tables, FIELD_METADATA_TABLE_GROUP_SIZE).map(
+			tableNames => ({ dbName, tableNames }),
+		),
+	);
+
+	const tablesByGroup = await async.mapLimit(groups, 10, async ({ dbName, tableNames }) => ({
+		dbName,
+		tables: await fetchTablesFieldMetadata({ dbName, tableNames, connectionInfo, logger }),
+	}));
+
+	const failedTables = tablesByGroup.flatMap(({ dbName, tables }) =>
+		tables
+			.filter(table => table.metadataError)
+			.map(table => ({ dbName, tableName: table.name, error: table.metadataError })),
+	);
+
+	if (failedTables.length > 0) {
+		logger.log('error', { failedTables }, 'Cannot retrieve table field metadata');
+	}
+
+	return _.mapValues(_.groupBy(tablesByGroup, 'dbName'), dbGroups => dbGroups.flatMap(({ tables }) => tables));
 };
 
 /**
