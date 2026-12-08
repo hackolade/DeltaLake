@@ -20,6 +20,7 @@ const {
 	FIELD_METADATA_COLUMN_BATCH_SIZE,
 	FIELD_METADATA_TABLE_GROUP_SIZE,
 	SPARK_LANGUAGE,
+	RE_WARNING_CODE,
 } = require('../../shared/constants');
 const { prepareName } = require('../../shared/general');
 const BATCH_SIZE = 5000;
@@ -268,9 +269,10 @@ const fetchEntitySchema = async ({ connectionInfo, dbName, entityName, logger })
 
 		throw {
 			type: 'warning',
-			code: 'VIEW_SCHEMA_ERROR',
+			code: RE_WARNING_CODE.VIEW_SCHEMA_ERROR,
 			dbName,
 			entityName,
+			reason: e.message,
 		};
 	}
 };
@@ -801,7 +803,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 
 		if (!isOutputLimitExceeded(msg)) {
 			logger.log('error', error, `Error during retrieve create table DDL statement. Table name: ${entityName}`);
-			return '';
+			throw error;
 		}
 
 		logger.log(
@@ -814,7 +816,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 
 		if (!parts) {
 			logger.log('warning', { entityName }, 'Cannot parse schema/table for DDL fallback.');
-			return '';
+			throw error;
 		}
 
 		const catalogForFqn = ddlOptions.resolvedCatalogName || connectionInfo.catalogName;
@@ -837,7 +839,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 			return buildMinimalCreateTableFromSchema(entityName, columns);
 		} catch (fallbackError) {
 			logger.log('error', fallbackError, `DDL fallback failed for ${entityName}`);
-			return '';
+			throw fallbackError;
 		}
 	}
 };
@@ -1212,42 +1214,35 @@ const convertDbProperties = (dbProperties = '') => {
 		.join(',\n');
 };
 
-const getFetchForUnityTags =
-	({ connectionInfo, logger }) =>
-	async command => {
-		try {
-			return await executeCommand({ connectionInfo, command, logger });
-		} catch (error) {
-			logger.log('error', error, 'Error during retrieve tags');
-
-			return [];
-		}
-	};
-
-const fetchTagsForUnityCatalogs = async (connectionInfo, logger) => {
+const fetchUnityTagsForSingleLevel = async ({ connectionInfo, command, logger }) => {
 	try {
-		const fetchUnityTagsForSingleLevel = getFetchForUnityTags({ connectionInfo, logger });
-
-		const catalogTagsQuery = 'SELECT * FROM system.information_schema.catalog_tags;';
-		const schemaTagsQuery = 'SELECT * FROM system.information_schema.schema_tags;';
-		const tableTagsQuery = 'SELECT * FROM system.information_schema.table_tags;';
-		const columnTagsQuery = 'SELECT * FROM system.information_schema.column_tags;';
-
-		const catalogTags = await fetchUnityTagsForSingleLevel(catalogTagsQuery);
-		const schemaTags = await fetchUnityTagsForSingleLevel(schemaTagsQuery);
-		const tableTags = await fetchUnityTagsForSingleLevel(tableTagsQuery);
-		const columnTags = await fetchUnityTagsForSingleLevel(columnTagsQuery);
-
-		return {
-			catalogTags,
-			schemaTags,
-			tableTags,
-			columnTags,
-		};
+		return { tags: await executeCommand({ connectionInfo, command, logger }) };
 	} catch (error) {
 		logger.log('error', error, 'Error during retrieve tags');
-		return {};
+
+		return { tags: [], reason: error.message };
 	}
+};
+
+/**
+ * A level whose tags cannot be read gets no tags and an entry in `errors`.
+ */
+const fetchTagsForUnityCatalogs = async (connectionInfo, logger) => {
+	const fetchLevel = command => fetchUnityTagsForSingleLevel({ connectionInfo, command, logger });
+
+	const levels = {
+		catalogTags: await fetchLevel('SELECT * FROM system.information_schema.catalog_tags;'),
+		schemaTags: await fetchLevel('SELECT * FROM system.information_schema.schema_tags;'),
+		tableTags: await fetchLevel('SELECT * FROM system.information_schema.table_tags;'),
+		columnTags: await fetchLevel('SELECT * FROM system.information_schema.column_tags;'),
+	};
+
+	return {
+		tags: _.mapValues(levels, level => level.tags),
+		errors: Object.entries(levels)
+			.filter(([, level]) => level.reason !== undefined)
+			.map(([level, { reason }]) => ({ level, reason })),
+	};
 };
 
 module.exports = {
