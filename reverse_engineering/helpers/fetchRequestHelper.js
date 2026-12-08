@@ -697,9 +697,10 @@ const fetchFieldMetadataInOneCommand = async (namesJoined, connectionInfo, logge
  * so that only the tables that cannot be read lose their metadata.
  */
 const fetchTablesFieldMetadata = async ({ dbName, tableNames, connectionInfo, logger }) => {
+	const dbNameStr = JSON.stringify(dbName);
 	const namesJoined = {
-		databasesNames: `"${dbName}"`,
-		tablesNames: `"${dbName}": [${tableNames.map(tableName => `"${tableName}"`).join(', ')}]`,
+		databasesNames: dbNameStr,
+		tablesNames: `${dbNameStr}: ${JSON.stringify(tableNames)}`,
 	};
 
 	try {
