@@ -25,11 +25,12 @@ def getTableFieldMetadata(dbName, tableName):
             "nullableMap": { field.name: field.nullable for field in tableFieldsMetaInfo },
             "indexes": { field.name: metadata_to_dict(field.metadata) for field in tableFieldsMetaInfo }
         }
-    except Exception:
+    except Exception as e:
         return {
             "name": tableName,
             "nullableMap": {},
-            "indexes": {}
+            "indexes": {},
+            "metadataError": str(e)[:1000]
         }
 
 def getDatabaseMetadata(dbName):
@@ -103,8 +104,8 @@ try:
         "nullableMap": {f.name: f.nullable for f in fields},
         "indexes": {f.name: metadata_to_dict(f.metadata) for f in fields},
     }
-except Exception:
-    out = {"name": _table, "nullableMap": {}, "indexes": {}}
+except Exception as e:
+    out = {"name": _table, "nullableMap": {}, "indexes": {}, "metadataError": str(e)[:1000]}
 
 dbutils.notebook.exit(json.dumps(out))
 `;

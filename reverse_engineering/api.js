@@ -231,7 +231,11 @@ module.exports = {
 				entityName: 'entities',
 			});
 
-			let warnings = [];
+			let warnings = dataBaseNames.flatMap(dbName =>
+				clusterData[dbName].dbTables
+					.filter(table => table.metadataError)
+					.map(table => ({ code: 'TABLE_METADATA_ERROR', dbName, entityName: table.name })),
+			);
 			let relationships = [];
 
 			const entitiesPromises = await dataBaseNames.reduce(async (packagesPromise, dbName) => {
@@ -505,19 +509,31 @@ const createViewPackage = ({ name, viewData = {}, jsonSchema, documentTemplate }
 	};
 };
 
-const createWarning = warnings => {
-	const viewsWarnings = warnings.filter(warning => warning.code === 'VIEW_SCHEMA_ERROR');
-	const viewNames =
-		viewsWarnings
-			.slice(0, 3)
-			.map(warning => `\`${warning.dbName}\`.\`${warning.entityName}\``)
-			.join('\n') + (warnings.length > 3 ? '\n...' : '');
+const WARNING_MESSAGES = {
+	TABLE_METADATA_ERROR: tableNames =>
+		`The column metadata (nullability and indexes) of the following table(s) cannot be retrieved:\n${tableNames}\n These tables are reverse-engineered without it.`,
+	VIEW_SCHEMA_ERROR: viewNames =>
+		`The schema of the following view(s) cannot be retrieved:\n${viewNames}\n because there's an inconsistency with their underlying tables.\n You must refresh the view(s) in the schema, then try this process again.`,
+};
 
-	const viewWarningMessage = `The schema of the following view(s) cannot be retrieved:\n${viewNames}\n because there's an inconsistency with their underlying tables.\n You must refresh the view(s) in the schema, then try this process again.\n See the log file for more details.`;
+const createWarning = warnings => {
+	const message = Object.entries(WARNING_MESSAGES)
+		.map(([code, getMessage]) => {
+			const codeWarnings = warnings.filter(warning => warning.code === code);
+			const entityNames =
+				codeWarnings
+					.slice(0, 3)
+					.map(warning => `\`${warning.dbName}\`.\`${warning.entityName}\``)
+					.join('\n') + (codeWarnings.length > 3 ? '\n...' : '');
+
+			return codeWarnings.length ? getMessage(entityNames) : '';
+		})
+		.filter(Boolean)
+		.join('\n---\n');
 
 	return {
 		title: 'Reverse-Engineering',
-		message: viewWarningMessage,
+		message: `${message}\n See the log file for more details.`,
 		openLog: true,
 		size: 'middle',
 	};

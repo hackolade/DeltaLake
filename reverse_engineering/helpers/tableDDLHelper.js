@@ -8,7 +8,7 @@ const columnREHelper = require('./columnsREHelper');
 const { applyUnityTagsToTable, applyUnityTagsToTableProperties } = require('./unityTagsHelper');
 
 const getTableData = async (table, data, logger) => {
-	const { ddl, nullableMap, indexes } = table;
+	const { ddl, nullableMap, indexes, metadataError } = table;
 	let tableData = {};
 	try {
 		tableData = getTableDataFromDDl(ddl);
@@ -24,7 +24,7 @@ const getTableData = async (table, data, logger) => {
 	const BloomIndxs = convertIndexes(indexes);
 	const tablePropertiesWithNotNullConstraints = tableData.properties.map(property => ({
 		...property,
-		required: ![true, 'true'].includes(nullableMap[property.name]),
+		required: !metadataError && ![true, 'true'].includes(nullableMap[property.name]),
 	}));
 	const tablePropertiesWithUnityTags = applyUnityTagsToTableProperties(
 		data.unityTags?.columnTags,
