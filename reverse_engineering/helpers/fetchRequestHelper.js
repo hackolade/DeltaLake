@@ -1224,17 +1224,41 @@ const fetchUnityTagsForSingleLevel = async ({ connectionInfo, command, logger })
 	}
 };
 
+const escapeSqlString = value => String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+const buildTagsQuery = (tableName, catalogName, schemaNames) => {
+	const conditions = [];
+
+	if (catalogName) {
+		conditions.push(`catalog_name = '${escapeSqlString(catalogName)}'`);
+	}
+
+	if (Array.isArray(schemaNames) && tableName !== 'catalog_tags') {
+		const schemasList = schemaNames.map(name => `'${escapeSqlString(name)}'`).join(', ');
+		conditions.push(`schema_name IN (${schemasList || "''"})`);
+	}
+
+	const whereClause = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+
+	return `SELECT * FROM system.information_schema.${tableName}${whereClause};`;
+};
+
 /**
  * A level whose tags cannot be read gets no tags and an entry in `errors`.
  */
-const fetchTagsForUnityCatalogs = async (connectionInfo, logger) => {
-	const fetchLevel = command => fetchUnityTagsForSingleLevel({ connectionInfo, command, logger });
+const fetchTagsForUnityCatalogs = async (connectionInfo, logger, { catalogName, schemaNames } = {}) => {
+	const fetchLevel = tableName =>
+		fetchUnityTagsForSingleLevel({
+			connectionInfo,
+			command: buildTagsQuery(tableName, catalogName, schemaNames),
+			logger,
+		});
 
 	const levels = {
-		catalogTags: await fetchLevel('SELECT * FROM system.information_schema.catalog_tags;'),
-		schemaTags: await fetchLevel('SELECT * FROM system.information_schema.schema_tags;'),
-		tableTags: await fetchLevel('SELECT * FROM system.information_schema.table_tags;'),
-		columnTags: await fetchLevel('SELECT * FROM system.information_schema.column_tags;'),
+		catalogTags: await fetchLevel('catalog_tags'),
+		schemaTags: await fetchLevel('schema_tags'),
+		tableTags: await fetchLevel('table_tags'),
+		columnTags: await fetchLevel('column_tags'),
 	};
 
 	return {

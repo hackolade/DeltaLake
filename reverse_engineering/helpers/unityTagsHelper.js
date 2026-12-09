@@ -30,8 +30,8 @@ const normalizeTag = (tagArray, level) => {
 	return normalizedTag;
 };
 
-const getNormalizedUnityTags = async (connectionInfo, logger) => {
-	const { tags, errors } = await fetchRequestHelper.fetchTagsForUnityCatalogs(connectionInfo, logger);
+const getNormalizedUnityTags = async (connectionInfo, logger, scope) => {
+	const { tags, errors } = await fetchRequestHelper.fetchTagsForUnityCatalogs(connectionInfo, logger, scope);
 
 	return {
 		tags: _.mapValues(tags, (rawTags, level) => rawTags.map(rawUnityTag => normalizeTag(rawUnityTag, level))),
