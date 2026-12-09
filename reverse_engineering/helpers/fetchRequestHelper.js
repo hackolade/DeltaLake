@@ -1224,14 +1224,33 @@ const getFetchForUnityTags =
 		}
 	};
 
-const fetchTagsForUnityCatalogs = async (connectionInfo, logger) => {
+const escapeSqlString = value => String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+const buildTagsQuery = (tableName, catalogName, schemaNames) => {
+	const conditions = [];
+
+	if (catalogName) {
+		conditions.push(`catalog_name = '${escapeSqlString(catalogName)}'`);
+	}
+
+	if (Array.isArray(schemaNames) && tableName !== 'catalog_tags') {
+		const schemasList = schemaNames.map(name => `'${escapeSqlString(name)}'`).join(', ');
+		conditions.push(`schema_name IN (${schemasList || "''"})`);
+	}
+
+	const whereClause = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';
+
+	return `SELECT * FROM system.information_schema.${tableName}${whereClause};`;
+};
+
+const fetchTagsForUnityCatalogs = async (connectionInfo, logger, { catalogName, schemaNames } = {}) => {
 	try {
 		const fetchUnityTagsForSingleLevel = getFetchForUnityTags({ connectionInfo, logger });
 
-		const catalogTagsQuery = 'SELECT * FROM system.information_schema.catalog_tags;';
-		const schemaTagsQuery = 'SELECT * FROM system.information_schema.schema_tags;';
-		const tableTagsQuery = 'SELECT * FROM system.information_schema.table_tags;';
-		const columnTagsQuery = 'SELECT * FROM system.information_schema.column_tags;';
+		const catalogTagsQuery = buildTagsQuery('catalog_tags', catalogName, schemaNames);
+		const schemaTagsQuery = buildTagsQuery('schema_tags', catalogName, schemaNames);
+		const tableTagsQuery = buildTagsQuery('table_tags', catalogName, schemaNames);
+		const columnTagsQuery = buildTagsQuery('column_tags', catalogName, schemaNames);
 
 		const catalogTags = await fetchUnityTagsForSingleLevel(catalogTagsQuery);
 		const schemaTags = await fetchUnityTagsForSingleLevel(schemaTagsQuery);

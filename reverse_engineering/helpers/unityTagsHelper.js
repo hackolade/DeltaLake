@@ -29,8 +29,8 @@ const normalizeTag = (tagArray, level) => {
 	return normalizedTag;
 };
 
-const getNormalizedUnityTags = async (connectionInfo, logger) => {
-	const rawUnityTags = await fetchRequestHelper.fetchTagsForUnityCatalogs(connectionInfo, logger);
+const getNormalizedUnityTags = async (connectionInfo, logger, scope) => {
+	const rawUnityTags = await fetchRequestHelper.fetchTagsForUnityCatalogs(connectionInfo, logger, scope);
 	const levels = Object.keys(rawUnityTags);
 
 	if (!levels?.length) {

@@ -188,7 +188,10 @@ module.exports = {
 				logger.log('info', '', 'Unity Catalog is disabled');
 			}
 			const unityTags = isUnityCatalogEnabled
-				? await unityTagsHelper.getNormalizedUnityTags(connectionData, logger)
+				? await unityTagsHelper.getNormalizedUnityTags(connectionData, logger, {
+						catalogName: data.database || connectionData.catalogName,
+						schemaNames: dataBaseNames,
+					})
 				: {
 						catalogTags: [],
 						schemaTags: [],
