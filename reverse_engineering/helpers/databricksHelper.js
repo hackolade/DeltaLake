@@ -73,9 +73,9 @@ const fetchViewNamesFallback = async (dbName, connectionInfo, logger) => {
 	}
 };
 
-const fetchViewNames = (dbName, connectionInfo, logger) => {
+const fetchViewNames = async (dbName, connectionInfo, logger) => {
 	try {
-		return fetchRequestHelper.fetchDatabaseViewsNames({ dbName, connectionInfo, logger });
+		return await fetchRequestHelper.fetchDatabaseViewsNames({ dbName, connectionInfo, logger });
 	} catch (error) {
 		logger.log(
 			'warning',
