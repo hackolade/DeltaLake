@@ -9,6 +9,7 @@ const {
 	getClusterFieldMetadataBatch,
 	getTableSchemaColumnsForDdlFallback,
 	getViewNamesCommand,
+	getEntityNamesPageCommand,
 } = require('./pythonScriptGeneratorHelper');
 const { splitTableAndViewNames, removeParentheses } = require('./utils');
 const { generateSamplesScript } = require('../../forward_engineering/sampleGeneration/sampleGenerationService');
@@ -392,8 +393,73 @@ const fetchClusterDatabasesNames = async ({ connectionInfo, logger }) => {
 	return _.flattenDeep(result);
 };
 
+// pages are read one after another: the last page is only known when a page comes back shorter than the page size
+const fetchEntityNamesPaged = async ({ entityType, dbName, connectionInfo, logger, pageSize, offset = 0 }) => {
+	// the Python context does not share the SQL session catalog: qualify the schema
+	const qualifiedDbName = connectionInfo.catalogName
+		? `\`${connectionInfo.catalogName}\`.\`${dbName}\``
+		: `\`${dbName}\``;
+
+	const raw = await executeCommand({
+		connectionInfo,
+		command: getEntityNamesPageCommand({
+			qualifiedDbName,
+			entityType,
+			offset,
+			pageSize,
+		}),
+		language: SPARK_LANGUAGE.python,
+		logger,
+	});
+	const output = coercePythonNotebookOutput(raw);
+
+	if (isNotebookOutputTruncation(output)) {
+		throw new Error(
+			`The list of ${entityType} in schema "${dbName}" is incomplete: Databricks truncated the output.`,
+		);
+	}
+
+	const page = JSON.parse(output);
+
+	if (page.length < pageSize) {
+		return page;
+	}
+
+	const nextPages = await fetchEntityNamesPaged({
+		entityType,
+		dbName,
+		connectionInfo,
+		logger,
+		pageSize,
+		offset: offset + pageSize,
+	});
+
+	return [...page, ...nextPages];
+};
+
+const fetchEntityNames = async ({ entityType, dbName, connectionInfo, logger }) => {
+	let isTruncated = false;
+	const result = await executeCommand({
+		connectionInfo,
+		command: `SHOW ${entityType.toUpperCase()} IN \`${dbName}\``,
+		logger,
+		onTruncated: () => {
+			isTruncated = true;
+		},
+	});
+
+	if (!isTruncated) {
+		return result;
+	}
+
+	logger.log('info', '', `${entityType} list of ${dbName} schema was truncated by Databricks; reading it by pages.`);
+
+	// the cap of a SQL command result is set by the workspace admin: the size of the truncated result is the cap
+	return fetchEntityNamesPaged({ entityType, dbName, connectionInfo, logger, pageSize: result.length });
+};
+
 const fetchDatabaseViewsNames = ({ dbName, connectionInfo, logger }) =>
-	executeCommand({ connectionInfo, command: `SHOW VIEWS IN \`${dbName}\``, logger });
+	fetchEntityNames({ entityType: 'views', dbName, connectionInfo, logger });
 
 const fetchDatabaseViewsNamesViaPython = ({ dbName, connectionInfo, logger }) =>
 	executeCommand({
@@ -404,7 +470,7 @@ const fetchDatabaseViewsNamesViaPython = ({ dbName, connectionInfo, logger }) =>
 	});
 
 const fetchClusterTablesNames = ({ dbName, connectionInfo, logger }) =>
-	executeCommand({ connectionInfo, command: `SHOW TABLES IN \`${dbName}\``, logger });
+	fetchEntityNames({ entityType: 'tables', dbName, connectionInfo, logger });
 
 const fetchClusterData = async (
 	connectionInfo,
@@ -941,7 +1007,7 @@ const destroyContext = (connectionInfo, contextId) => {
 		});
 };
 
-const runCommand = ({ connectionInfo, contextId, command, language, logger }) => {
+const runCommand = ({ connectionInfo, contextId, command, language, logger, onTruncated }) => {
 	const { clusterId } = connectionInfo;
 	const query = connectionInfo.host + '/api/1.2/commands/execute';
 
@@ -984,7 +1050,7 @@ const runCommand = ({ connectionInfo, contextId, command, language, logger }) =>
 			query.search = new URLSearchParams(params).toString();
 
 			const options = getRequestOptions(connectionInfo);
-			const request = () => getCommandExecutionResult({ query, options, commandOptions });
+			const request = () => getCommandExecutionResult({ query, options, commandOptions, onTruncated });
 
 			// The query timeout (from global RE `queryRequestTimeout` option) applies to the command's own run time:
 			// time spent queued behind other commands of the context does not count against it.
@@ -1057,7 +1123,7 @@ const getPythonSparkConfig = config => {
 		.join('\n');
 };
 
-const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql, logger }) => {
+const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql, logger, onTruncated }) => {
 	return createContext(connectionInfo, language).then(async contextId => {
 		const payload = {
 			connectionInfo,
@@ -1080,7 +1146,7 @@ const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql
 			}
 		}
 
-		return await runCommand({ ...payload, command });
+		return await runCommand({ ...payload, command, onTruncated });
 	});
 };
 
@@ -1112,7 +1178,7 @@ const getCommandExecutionErrorDetail = body => {
 	}
 };
 
-const getCommandExecutionResult = ({ query, options, commandOptions }) => {
+const getCommandExecutionResult = ({ query, options, commandOptions, onTruncated }) => {
 	return fetch(query, options)
 		.then(async response => {
 			const responseBody = await response.text();
@@ -1140,6 +1206,11 @@ const getCommandExecutionResult = ({ query, options, commandOptions }) => {
 						description: commandOptions,
 					};
 				}
+				if (body.results.truncated) {
+					// the Command Execution API caps table results (rows/bytes) and flags it with `truncated`
+					onTruncated?.();
+				}
+
 				return body.results.data;
 			}
 

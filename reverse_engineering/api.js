@@ -67,7 +67,7 @@ module.exports = {
 		logInfo('Retrieving databases information', connectionInfo, logger);
 
 		try {
-			const connectionData = {
+			connectionData = {
 				host: getCleanedUrl(connectionInfo.host),
 				clusterId: connectionInfo.clusterId,
 				accessToken: await resolveAccessToken({ connectionInfo, app }),
@@ -132,6 +132,7 @@ module.exports = {
 				connectionData,
 				clusterState.spark_version,
 				logger,
+				{ includeSystemCollection: connectionInfo.includeSystemCollection },
 			);
 
 			cb(null, dbCollectionsNames);
