@@ -26,9 +26,9 @@ const { clearAccessToken, resolveAccessToken } = require('./helpers/oauthHelper'
 const DEFAULT_DATABRICKS_CATALOG_NAME = 'hive_metastore';
 
 module.exports = {
-	disconnect: function (connectionInfo, logger, cb) {
+	disconnect: async (connectionInfo, logger, cb) => {
 		clearAccessToken();
-		fetchRequestHelper.destroyActiveContext();
+		await destroyActiveContext(logger);
 		cb();
 	},
 
@@ -45,25 +45,15 @@ module.exports = {
 				logger,
 			};
 
-			logInfo('Test connection RE', connectionInfo, logger);
-
-			const clusterState = await databricksHelper.getClusterStateInfo(connectionData, logger);
-			logger.log('info', { clusterState }, 'Cluster state info');
-
-			await databricksHelper.getFirstDatabaseCollectionName(connectionData, clusterState.spark_version, logger);
-
-			if (!clusterState.isRunning) {
-				cb({ message: `Cluster is unavailable. Cluster status: ${clusterState.state}`, type: 'simpleError' });
-			}
+			await getRunningClusterState(connectionData, logger);
 			cb();
-		} catch (err) {
-			logger.log('error', { message: err.message, stack: err.stack, error: err }, 'Test connection RE');
-			cb({ message: getErrorMessage(err), stack: err.stack });
+		} catch (error) {
+			handleError({ logger, error, cb, title: 'Test RE connection' });
 		}
 	},
 
 	async getDatabases(connectionInfo, logger, cb, app) {
-		logInfo('Retrieving databases information', connectionInfo, logger);
+		logger.log('info', connectionInfo, 'Retrieving catalogs names', connectionInfo.hiddenKeys);
 
 		try {
 			const connectionData = {
@@ -74,8 +64,7 @@ module.exports = {
 				sparkConfig: getSparkConfigurations(connectionInfo),
 				logger,
 			};
-			const clusterState = await databricksHelper.getClusterStateInfo(connectionData, logger);
-			logger.log('info', { clusterState }, 'Cluster state info');
+			const clusterState = await getRunningClusterState(connectionData, logger);
 
 			let catalogNames = [];
 
@@ -100,9 +89,8 @@ module.exports = {
 			logger.log('info', catalogNames, 'Catalog names list');
 
 			cb(null, catalogNames);
-		} catch (err) {
-			logger.log('error', { message: err.message, stack: err.stack, error: err }, 'Retrieving catalogs names');
-			cb({ message: getErrorMessage(err), stack: err.stack });
+		} catch (error) {
+			handleError({ logger, error, cb, title: 'Retrieving catalogs names' });
 		}
 	},
 
@@ -111,7 +99,7 @@ module.exports = {
 	},
 
 	getDbCollectionsNames: async (connectionInfo, logger, cb, app) => {
-		logger.log('info', connectionInfo, 'Retrieving tables and views information', connectionInfo.hiddenKeys);
+		logger.log('info', connectionInfo, 'Retrieving tables and views names', connectionInfo.hiddenKeys);
 
 		try {
 			connectionData = {
@@ -125,8 +113,7 @@ module.exports = {
 				logger,
 			};
 
-			const clusterState = await databricksHelper.getClusterStateInfo(connectionData, logger);
-
+			const clusterState = await getRunningClusterState(connectionData, logger);
 			const dbCollectionsNames = await databricksHelper.getDatabaseCollectionNames(
 				connectionData,
 				clusterState.spark_version,
@@ -134,33 +121,8 @@ module.exports = {
 			);
 
 			cb(null, dbCollectionsNames);
-		} catch (err) {
-			try {
-				const clusterState = await databricksHelper.getClusterStateInfo(connectionData, logger);
-				if (!clusterState.isRunning) {
-					logger.log(
-						'error',
-						{ message: err.message, stack: err.stack, error: err },
-						`Cluster is unavailable. Cluster state: ${clusterState.state}`,
-					);
-					cb({
-						message: `Cluster is unavailable. Cluster state: ${clusterState.state}`,
-						type: 'simpleError',
-					});
-					return;
-				}
-			} catch (err) {
-				logger.log('error', { message: err.message, stack: err.stack, error: err }, `Cluster is unavailable.`);
-				cb({ message: getErrorMessage(err), stack: err.stack });
-				return;
-			}
-
-			logger.log(
-				'error',
-				{ message: err.message, stack: err.stack, error: err },
-				'Retrieving databases and tables names',
-			);
-			cb({ message: getErrorMessage(err), stack: err.stack });
+		} catch (error) {
+			handleError({ logger, error, cb, title: 'Retrieving tables and views names' });
 		}
 	},
 
@@ -175,7 +137,7 @@ module.exports = {
 		let clusterState;
 
 		try {
-			clusterState = await databricksHelper.getClusterStateInfo(connectionData, logger);
+			clusterState = await getRunningClusterState(connectionData, logger);
 
 			const collections = data.collectionData.collections;
 			const dataBaseNames = data.collectionData.dataBaseNames;
@@ -450,7 +412,7 @@ module.exports = {
 				return [...packages, ...tablesPackages, viewPackage];
 			}, Promise.resolve([]));
 			const packages = await Promise.all(entitiesPromises);
-			fetchRequestHelper.destroyActiveContext();
+			await destroyActiveContext(logger);
 
 			if (warnings.length) {
 				clusterState = {
@@ -460,19 +422,8 @@ module.exports = {
 			}
 
 			cb(null, packages, clusterState, relationships);
-		} catch (err) {
-			clusterState ??= await databricksHelper.getClusterStateInfo(connectionData, logger);
-
-			if (!clusterState.isRunning) {
-				logger.log(
-					'error',
-					{ message: err.message, stack: err.stack, error: err },
-					`Cluster is unavailable. Cluster state: ${clusterState.state}`,
-				);
-				cb({ message: `Cluster is unavailable. Cluster state: ${clusterState.state}`, type: 'simpleError' });
-				return;
-			}
-			handleError(logger, err, cb);
+		} catch (error) {
+			handleError({ logger, error, cb, title: 'Retrieving schema' });
 		}
 	},
 
@@ -481,15 +432,31 @@ module.exports = {
 	parseViewStatement,
 };
 
-const logInfo = (step, connectionInfo, logger) => {
-	logger.clear();
-	logger.log('info', connectionInfo, 'connectionInfo', connectionInfo.hiddenKeys);
+const getRunningClusterState = async (connectionInfo, logger) => {
+	const clusterState = await databricksHelper.getClusterStateInfo(connectionInfo, logger);
+	logger.log('info', clusterState, 'Cluster state info');
+	if (!clusterState.isRunning) {
+		throw new Error(`Cluster is unavailable. Cluster status: ${clusterState.state}`, { cause: 'clusterState' });
+	}
+	return clusterState;
 };
 
-const handleError = (logger, error, cb) => {
+// the context is not needed anymore: a failed cleanup must not fail the operation or leave the caller without a reply
+const destroyActiveContext = async logger => {
+	try {
+		await fetchRequestHelper.destroyActiveContext();
+	} catch (error) {
+		logger.log('warning', { message: error?.message, error }, 'Failed to destroy the command context');
+	}
+};
+
+const handleError = ({ logger, error, cb, title = 'Reverse Engineering error' }) => {
 	const message = getErrorMessage(error);
-	logger.log('error', { error }, 'Reverse Engineering error');
-	cb(message);
+	logger.log('error', { message, stack: error?.stack, error }, title);
+	cb({
+		message,
+		type: error?.cause === 'clusterState' ? 'simpleError' : undefined,
+	});
 };
 
 const createViewPackage = ({ name, viewData = {}, jsonSchema, documentTemplate }) => {

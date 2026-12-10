@@ -14,50 +14,6 @@ const getEntityCreateStatement = (connectionInfo, dbName, entityName, logger, dd
 	);
 };
 
-/**
- * `SHOW DATABASES` runs on the workspace default catalog, the user is not always have access to;
- * use actual catalog name if specified
- */
-const probeCatalogsOrSchemas = async ({ connectionInfo, sparkVersion, logger }) => {
-	if (!isSupportUnityCatalog(sparkVersion)) {
-		return fetchRequestHelper.fetchClusterDatabasesNames({ connectionInfo, logger });
-	}
-
-	if (!connectionInfo.catalogName) {
-		const catalogNames = await fetchRequestHelper.fetchClusterCatalogNames({ connectionInfo, logger });
-		logger.log('info', catalogNames, 'Catalogs');
-		return [];
-	}
-
-	await fetchRequestHelper.useCatalog({ connectionInfo, logger });
-
-	if (connectionInfo.databaseName) {
-		return [connectionInfo.databaseName];
-	}
-
-	return fetchRequestHelper.fetchClusterDatabasesNames({ connectionInfo, logger });
-};
-
-const getFirstDatabaseCollectionName = async (connectionInfo, sparkVersion, logger) => {
-	const databasesNames = await probeCatalogsOrSchemas({ connectionInfo, sparkVersion, logger });
-	if (_.isEmpty(databasesNames)) {
-		return;
-	}
-
-	logger.log('info', databasesNames, `Schemas`);
-
-	const firstDatabaseName = _.first(databasesNames);
-
-	const tableNames = await fetchRequestHelper.fetchClusterTablesNames({
-		dbName: firstDatabaseName,
-		connectionInfo,
-		logger,
-	});
-	logger.log('info', tableNames, `Tables list in ${firstDatabaseName} schema`);
-	const viewNames = await getDatabaseViewNames(firstDatabaseName, connectionInfo, sparkVersion, logger);
-	logger.log('info', viewNames, `Views list in ${firstDatabaseName} schema`);
-};
-
 const fetchViewNamesFallback = async (dbName, connectionInfo, logger) => {
 	try {
 		const viewNamesResponse = await fetchRequestHelper.fetchDatabaseViewsNamesViaPython({
@@ -216,7 +172,6 @@ const getClusterData = (connectionInfo, databasesNames, collectionsNames, isMana
 };
 
 module.exports = {
-	getFirstDatabaseCollectionName,
 	getDatabaseCollectionNames,
 	getClusterStateInfo,
 	getClusterData,
