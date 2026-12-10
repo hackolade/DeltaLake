@@ -198,15 +198,18 @@ const getEntitiesDDL = (connectionInfo, databasesNames, collectionsNames, sparkV
 		logger.log('info', { db: entity.dbName, entity: entityName }, 'Getting entity DDL');
 
 		const resolvedCatalogName = _.get(clusterData, [entity.dbName, 'dbProperties', 'catalogName']);
-		const ddlStatement = await getEntityCreateStatement(connectionInfo, entity.dbName, entityName, logger, {
-			resolvedCatalogName,
-		});
 
-		logger.log('info', { db: entity.dbName, entity: entityName }, 'DDL retrieved successfully');
+		try {
+			const ddl = await getEntityCreateStatement(connectionInfo, entity.dbName, entityName, logger, {
+				resolvedCatalogName,
+			});
 
-		return {
-			[`${entity.dbName}.${entityName}`]: ddlStatement,
-		};
+			logger.log('info', { db: entity.dbName, entity: entityName }, 'DDL retrieved successfully');
+
+			return { dbName: entity.dbName, entityName, ddl };
+		} catch (error) {
+			return { dbName: entity.dbName, entityName, ddl: '', reason: error.message };
+		}
 	});
 };
 

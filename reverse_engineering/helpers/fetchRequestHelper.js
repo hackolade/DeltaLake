@@ -21,6 +21,7 @@ const {
 	FIELD_METADATA_COLUMN_BATCH_SIZE,
 	FIELD_METADATA_TABLE_GROUP_SIZE,
 	SPARK_LANGUAGE,
+	RE_WARNING_CODE,
 } = require('../../shared/constants');
 const { prepareName } = require('../../shared/general');
 const BATCH_SIZE = 5000;
@@ -269,9 +270,10 @@ const fetchEntitySchema = async ({ connectionInfo, dbName, entityName, logger })
 
 		throw {
 			type: 'warning',
-			code: 'VIEW_SCHEMA_ERROR',
+			code: RE_WARNING_CODE.VIEW_SCHEMA_ERROR,
 			dbName,
 			entityName,
+			reason: e.message,
 		};
 	}
 };
@@ -867,7 +869,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 
 		if (!isOutputLimitExceeded(msg)) {
 			logger.log('error', error, `Error during retrieve create table DDL statement. Table name: ${entityName}`);
-			return '';
+			throw error;
 		}
 
 		logger.log(
@@ -880,7 +882,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 
 		if (!parts) {
 			logger.log('warning', { entityName }, 'Cannot parse schema/table for DDL fallback.');
-			return '';
+			throw error;
 		}
 
 		const catalogForFqn = ddlOptions.resolvedCatalogName || connectionInfo.catalogName;
@@ -903,7 +905,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 			return buildMinimalCreateTableFromSchema(entityName, columns);
 		} catch (fallbackError) {
 			logger.log('error', fallbackError, `DDL fallback failed for ${entityName}`);
-			return '';
+			throw fallbackError;
 		}
 	}
 };
@@ -1283,17 +1285,15 @@ const convertDbProperties = (dbProperties = '') => {
 		.join(',\n');
 };
 
-const getFetchForUnityTags =
-	({ connectionInfo, logger }) =>
-	async command => {
-		try {
-			return await executeCommand({ connectionInfo, command, logger });
-		} catch (error) {
-			logger.log('error', error, 'Error during retrieve tags');
+const fetchUnityTagsForSingleLevel = async ({ connectionInfo, command, logger }) => {
+	try {
+		return { tags: await executeCommand({ connectionInfo, command, logger }) };
+	} catch (error) {
+		logger.log('error', error, 'Error during retrieve tags');
 
-			return [];
-		}
-	};
+		return { tags: [], reason: error.message };
+	}
+};
 
 const escapeSqlString = value => String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
@@ -1314,30 +1314,30 @@ const buildTagsQuery = (tableName, catalogName, schemaNames) => {
 	return `SELECT * FROM system.information_schema.${tableName}${whereClause};`;
 };
 
+/**
+ * A level whose tags cannot be read gets no tags and an entry in `errors`.
+ */
 const fetchTagsForUnityCatalogs = async (connectionInfo, logger, { catalogName, schemaNames } = {}) => {
-	try {
-		const fetchUnityTagsForSingleLevel = getFetchForUnityTags({ connectionInfo, logger });
+	const fetchLevel = tableName =>
+		fetchUnityTagsForSingleLevel({
+			connectionInfo,
+			command: buildTagsQuery(tableName, catalogName, schemaNames),
+			logger,
+		});
 
-		const catalogTagsQuery = buildTagsQuery('catalog_tags', catalogName, schemaNames);
-		const schemaTagsQuery = buildTagsQuery('schema_tags', catalogName, schemaNames);
-		const tableTagsQuery = buildTagsQuery('table_tags', catalogName, schemaNames);
-		const columnTagsQuery = buildTagsQuery('column_tags', catalogName, schemaNames);
+	const levels = {
+		catalogTags: await fetchLevel('catalog_tags'),
+		schemaTags: await fetchLevel('schema_tags'),
+		tableTags: await fetchLevel('table_tags'),
+		columnTags: await fetchLevel('column_tags'),
+	};
 
-		const catalogTags = await fetchUnityTagsForSingleLevel(catalogTagsQuery);
-		const schemaTags = await fetchUnityTagsForSingleLevel(schemaTagsQuery);
-		const tableTags = await fetchUnityTagsForSingleLevel(tableTagsQuery);
-		const columnTags = await fetchUnityTagsForSingleLevel(columnTagsQuery);
-
-		return {
-			catalogTags,
-			schemaTags,
-			tableTags,
-			columnTags,
-		};
-	} catch (error) {
-		logger.log('error', error, 'Error during retrieve tags');
-		return {};
-	}
+	return {
+		tags: _.mapValues(levels, level => level.tags),
+		errors: Object.entries(levels)
+			.filter(([, level]) => level.reason !== undefined)
+			.map(([level, { reason }]) => ({ level, reason })),
+	};
 };
 
 module.exports = {
