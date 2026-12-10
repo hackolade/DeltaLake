@@ -391,11 +391,8 @@ const fetchClusterDatabasesNames = async ({ connectionInfo, logger }) => {
 	return _.flattenDeep(result);
 };
 
-// the cap of a SQL command result is configured by the workspace admin: rely on the `truncated` flag only
-const ENTITY_NAMES_PAGE_SIZE = 500;
-
 // pages are read one after another: the last page is only known when a page comes back shorter than the page size
-const fetchEntityNamesPaged = async ({ entityType, dbName, connectionInfo, logger, offset = 0 }) => {
+const fetchEntityNamesPaged = async ({ entityType, dbName, connectionInfo, logger, pageSize, offset = 0 }) => {
 	// the Python context does not share the SQL session catalog: qualify the schema
 	const qualifiedDbName = connectionInfo.catalogName
 		? `\`${connectionInfo.catalogName}\`.\`${dbName}\``
@@ -407,7 +404,7 @@ const fetchEntityNamesPaged = async ({ entityType, dbName, connectionInfo, logge
 			qualifiedDbName,
 			entityType,
 			offset,
-			pageSize: ENTITY_NAMES_PAGE_SIZE,
+			pageSize,
 		}),
 		language: SPARK_LANGUAGE.python,
 		logger,
@@ -422,7 +419,7 @@ const fetchEntityNamesPaged = async ({ entityType, dbName, connectionInfo, logge
 
 	const page = JSON.parse(output);
 
-	if (page.length < ENTITY_NAMES_PAGE_SIZE) {
+	if (page.length < pageSize) {
 		return page;
 	}
 
@@ -431,7 +428,8 @@ const fetchEntityNamesPaged = async ({ entityType, dbName, connectionInfo, logge
 		dbName,
 		connectionInfo,
 		logger,
-		offset: offset + ENTITY_NAMES_PAGE_SIZE,
+		pageSize,
+		offset: offset + pageSize,
 	});
 
 	return [...page, ...nextPages];
@@ -454,7 +452,8 @@ const fetchEntityNames = async ({ entityType, dbName, connectionInfo, logger }) 
 
 	logger.log('info', '', `${entityType} list of ${dbName} schema was truncated by Databricks; reading it by pages.`);
 
-	return fetchEntityNamesPaged({ entityType, dbName, connectionInfo, logger });
+	// the cap of a SQL command result is set by the workspace admin: the size of the truncated result is the cap
+	return fetchEntityNamesPaged({ entityType, dbName, connectionInfo, logger, pageSize: result.length });
 };
 
 const fetchDatabaseViewsNames = ({ dbName, connectionInfo, logger }) =>
