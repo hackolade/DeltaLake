@@ -118,6 +118,19 @@ dbutils.notebook.exit(json.dumps(viewNames))
 `;
 
 /**
+ * One page of the entity list of a schema (SHOW TABLES / SHOW VIEWS): the SQL command result is capped by Databricks,
+ * the Python output is not, so the list is read page by page.
+ * @param {{ qualifiedDbName: string, entityType: 'tables' | 'views', offset: number, pageSize: number }} params
+ */
+const getEntityNamesPageCommand = ({ qualifiedDbName, entityType, offset, pageSize }) => `
+import json
+
+rows = spark.sql("show ${entityType} in ${qualifiedDbName}").collect()
+names = [[r[0], r[1]] for r in rows]
+dbutils.notebook.exit(json.dumps(names[${offset}:${offset + pageSize}]))
+`;
+
+/**
  * Compact column name + Spark type list for building a minimal CREATE TABLE when SHOW CREATE TABLE output is too large.
  * Use a 3-part name (catalog.schema.table) when Unity Catalog applies — the Python command context does not share SQL session catalog state.
  * @param {string} fullName - e.g. "hive_metastore.default.my_table" or "default.my_table"
@@ -135,4 +148,5 @@ module.exports = {
 	getClusterFieldMetadataBatch,
 	getTableSchemaColumnsForDdlFallback,
 	getViewNamesCommand,
+	getEntityNamesPageCommand,
 };

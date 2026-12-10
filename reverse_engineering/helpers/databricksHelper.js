@@ -100,14 +100,19 @@ const getDatabaseViewNames = async (dbName, connectionInfo, sparkVersion, logger
 	return { views, viewNames };
 };
 
-const getDatabaseCollectionNames = async (connectionInfo, sparkVersion, logger) => {
+const SYSTEM_SCHEMAS = new Set(['information_schema']);
+
+const getDatabaseCollectionNames = async (connectionInfo, sparkVersion, logger, { includeSystemCollection } = {}) => {
 	if (isSupportUnityCatalog(sparkVersion)) {
 		await fetchRequestHelper.useCatalog({ connectionInfo, logger });
 	}
 
-	const databasesNames = connectionInfo.databaseName
+	const allDatabasesNames = connectionInfo.databaseName
 		? [connectionInfo.databaseName]
 		: await fetchRequestHelper.fetchClusterDatabasesNames({ connectionInfo, logger });
+	const databasesNames = includeSystemCollection
+		? allDatabasesNames
+		: allDatabasesNames.filter(dbName => !SYSTEM_SCHEMAS.has(String(dbName).toLowerCase()));
 
 	const databases = await async.mapLimit(databasesNames, 30, async dbName => {
 		let tablesResult;
