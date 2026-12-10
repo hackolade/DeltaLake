@@ -15,6 +15,7 @@ const {
 	getTemplateDocByJsonSchema,
 } = require('./helpers/utils');
 const { getCleanedUrl } = require('../forward_engineering/utils/general');
+const { RE_WARNING_CODE } = require('../shared/constants');
 const { isSupportUnityCatalog } = require('./helpers/databricksHelper');
 const unityTagsHelper = require('./helpers/unityTagsHelper');
 const { adaptJsonSchema } = require('./adaptJsonSchema');
@@ -56,7 +57,7 @@ module.exports = {
 		logger.log('info', connectionInfo, 'Retrieving catalogs names', connectionInfo.hiddenKeys);
 
 		try {
-			const connectionData = {
+			connectionData = {
 				host: getCleanedUrl(connectionInfo.host),
 				clusterId: connectionInfo.clusterId,
 				accessToken: await resolveAccessToken({ connectionInfo, app }),
@@ -118,6 +119,7 @@ module.exports = {
 				connectionData,
 				clusterState.spark_version,
 				logger,
+				{ includeSystemCollection: connectionInfo.includeSystemCollection },
 			);
 
 			cb(null, dbCollectionsNames);
@@ -132,6 +134,20 @@ module.exports = {
 		const progress = message => {
 			logger.log('info', message, 'Retrieving schema', data.hiddenKeys);
 			logger.progress(message);
+		};
+
+		const warnings = [];
+
+		const reportWarning = warning => {
+			warnings.push(warning);
+
+			logger.log('warning', warning, 'Reverse-engineering warning');
+
+			logger.progress({
+				message: getWarningMessage(warning),
+				containerName: warning.dbName ?? '',
+				entityName: warning.entityName ?? '',
+			});
 		};
 
 		let clusterState;
@@ -149,17 +165,24 @@ module.exports = {
 			if (!isUnityCatalogEnabled) {
 				logger.log('info', '', 'Unity Catalog is disabled');
 			}
-			const unityTags = isUnityCatalogEnabled
+			const { tags: unityTags, errors: unityTagsErrors } = isUnityCatalogEnabled
 				? await unityTagsHelper.getNormalizedUnityTags(connectionData, logger, {
 						catalogName: data.database || connectionData.catalogName,
 						schemaNames: dataBaseNames,
 					})
 				: {
-						catalogTags: [],
-						schemaTags: [],
-						tableTags: [],
-						columnTags: [],
+						tags: {
+							catalogTags: [],
+							schemaTags: [],
+							tableTags: [],
+							columnTags: [],
+						},
+						errors: [],
 					};
+
+			unityTagsErrors.forEach(({ level, reason }) =>
+				reportWarning({ code: RE_WARNING_CODE.UNITY_TAGS_ERROR, level: level.replace(/Tags$/u, ''), reason }),
+			);
 
 			progress({
 				message: 'Start getting data from entities',
@@ -185,10 +208,9 @@ module.exports = {
 				logger,
 				clusterData,
 			);
-			const ddlByEntity = entitiesDdl.reduce((ddlByEntity, ddlObject) => {
-				const entityName = Object.keys(ddlObject)[0];
-				return { ...ddlByEntity, [entityName]: ddlObject[entityName] };
-			}, {});
+			const ddlByEntity = Object.fromEntries(
+				entitiesDdl.map(({ dbName, entityName, ddl }) => [`${dbName}.${entityName}`, ddl]),
+			);
 
 			progress({
 				message: 'Entities ddl retrieved successfully',
@@ -196,10 +218,23 @@ module.exports = {
 				entityName: 'entities',
 			});
 
-			let warnings = dataBaseNames.flatMap(dbName =>
+			entitiesDdl
+				.filter(entity => entity.reason !== undefined)
+				.forEach(({ dbName, entityName, reason }) =>
+					reportWarning({ code: RE_WARNING_CODE.ENTITY_DDL_ERROR, dbName, entityName, reason }),
+				);
+
+			dataBaseNames.forEach(dbName =>
 				clusterData[dbName].dbTables
 					.filter(table => table.metadataError)
-					.map(table => ({ code: 'TABLE_METADATA_ERROR', dbName, entityName: table.name })),
+					.forEach(table =>
+						reportWarning({
+							code: RE_WARNING_CODE.TABLE_METADATA_ERROR,
+							dbName,
+							entityName: table.name,
+							reason: table.metadataError,
+						}),
+					),
 			);
 			let relationships = [];
 
@@ -352,7 +387,7 @@ module.exports = {
 							});
 						} catch (e) {
 							if (e.type === 'warning') {
-								warnings.push(e);
+								reportWarning(e);
 							} else {
 								throw e;
 							}
@@ -415,9 +450,11 @@ module.exports = {
 			await destroyActiveContext(logger);
 
 			if (warnings.length) {
+				logger.progress({ message: getWarningsSummary(warnings), containerName: '', entityName: '' });
+
 				clusterState = {
 					...clusterState,
-					warning: createWarning(warnings),
+					keepProgressLogOpen: true,
 				};
 			}
 
@@ -480,33 +517,34 @@ const createViewPackage = ({ name, viewData = {}, jsonSchema, documentTemplate }
 };
 
 const WARNING_MESSAGES = {
-	TABLE_METADATA_ERROR: tableNames =>
-		`The column metadata (nullability and indexes) of the following table(s) cannot be retrieved:\n${tableNames}\n These tables are reverse-engineered without it.`,
-	VIEW_SCHEMA_ERROR: viewNames =>
-		`The schema of the following view(s) cannot be retrieved:\n${viewNames}\n because there's an inconsistency with their underlying tables.\n You must refresh the view(s) in the schema, then try this process again.`,
+	[RE_WARNING_CODE.ENTITY_DDL_ERROR]: ({ entity }) => `Failed getting DDL of ${entity}, not reverse-engineered`,
+	[RE_WARNING_CODE.TABLE_METADATA_ERROR]: ({ entity }) => `Failed getting column metadata of ${entity}`,
+	[RE_WARNING_CODE.VIEW_SCHEMA_ERROR]: ({ entity }) => `Failed getting schema of view ${entity}`,
+	[RE_WARNING_CODE.UNITY_TAGS_ERROR]: ({ level }) => `Failed getting Unity Catalog ${level} tags`,
 };
 
-const createWarning = warnings => {
-	const message = Object.entries(WARNING_MESSAGES)
-		.map(([code, getMessage]) => {
-			const codeWarnings = warnings.filter(warning => warning.code === code);
-			const entityNames =
-				codeWarnings
-					.slice(0, 3)
-					.map(warning => `\`${warning.dbName}\`.\`${warning.entityName}\``)
-					.join('\n') + (codeWarnings.length > 3 ? '\n...' : '');
+const WARNING_HINTS = {
+	[RE_WARNING_CODE.VIEW_SCHEMA_ERROR]: 'Refresh the view, then reverse-engineer it again.',
+};
 
-			return codeWarnings.length ? getMessage(entityNames) : '';
-		})
-		.filter(Boolean)
-		.join('\n---\n');
+const getWarningMessage = warning => {
+	const entity = `\`${warning.dbName}\`.\`${warning.entityName}\``;
+	const text = WARNING_MESSAGES[warning.code]({ ...warning, entity });
 
-	return {
-		title: 'Reverse-Engineering',
-		message: `${message}\n See the log file for more details.`,
-		openLog: true,
-		size: 'middle',
-	};
+	const reason = String(warning.reason ?? '')
+		.trim()
+		.split('\n')[0];
+
+	const hint = WARNING_HINTS[warning.code];
+
+	return [reason ? `${text}: ${reason}` : text, hint].filter(Boolean).join('\n');
+};
+
+const getWarningsSummary = warnings => {
+	const notReversedCount = warnings.filter(warning => warning.code === RE_WARNING_CODE.ENTITY_DDL_ERROR).length;
+	const notReversed = notReversedCount ? ` ${notReversedCount} table(s) or view(s) not reverse-engineered.` : '';
+
+	return `Finished with ${warnings.length} warning(s).${notReversed} See the rows above and the log file.`;
 };
 
 const getSparkConfigurations = connectionInfo => {

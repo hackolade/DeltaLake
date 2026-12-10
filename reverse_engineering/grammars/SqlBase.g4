@@ -168,7 +168,7 @@ statement
 			commentSpec |
 			withClause |
          	PARTITIONED ON identifierList |
-			DEFAULT COLLATION collation=identifier |
+			collationSpec |
          	TBLPROPERTIES tablePropertyList |
 			LANGUAGE YAML
 		)*
@@ -436,9 +436,13 @@ createTableClauses
         | scheduleClause
         | rowClause
         | triggerOnUpdateClause
-		| DEFAULT COLLATION UTF8_BINARY
+		| collationSpec
 		| REFRESH POLICY refreshClause
     )*
+    ;
+
+collationSpec
+    : DEFAULT? COLLATION (identifier | STRING)
     ;
 
 refreshClause
@@ -889,6 +893,7 @@ primaryExpression
     | identifier '->' expression                                                               #lambda
     | '(' identifier (',' identifier)+ ')' '->' expression                                     #lambda
     | value=primaryExpression '[' index=valueExpression ']'                                    #subscript
+    | primaryExpression COLLATE collation=identifier                                           #collate
     | identifier                                                                               #columnReference
     | base=primaryExpression '.' fieldName=identifier                                          #dereference
     | '(' expression ')'                                                                       #parenthesizedExpression
@@ -2006,8 +2011,8 @@ CONCAT_PIPE: '||';
 HAT: '^';
 
 STRING
-    : '\'' ( ~('\''|'\\') | ('\\' .) )* '\''
-    | '"' ( ~('"'|'\\') | ('\\' .) )* '"'
+    : '\'' ( ~('\''|'\\') | ('\\' .) | '\'\'' )* '\''
+    | '"' ( ~('"'|'\\') | ('\\' .) | '""' )* '"'
     ;
 
 BIGINT_LITERAL
