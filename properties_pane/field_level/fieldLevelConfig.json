@@ -354,30 +354,35 @@ making sure that you maintain a proper JSON format.
 					{
 						"propertyName": "Constraint name",
 						"propertyKeyword": "constraintName",
+						"enableForReference": true,
 						"propertyTooltip": "",
 						"propertyType": "text"
 					},
 					{
 						"propertyName": "Not enforced",
 						"propertyKeyword": "notEnforced",
+						"enableForReference": true,
 						"propertyType": "checkbox",
 						"propertyTooltip": "Databricks takes no action to enforce it for existing or new rows."
 					},
 					{
 						"propertyName": "Deferrable",
 						"propertyKeyword": "deferrable",
+						"enableForReference": true,
 						"propertyType": "checkbox",
 						"propertyTooltip": "The constraint enforcement can be deferred."
 					},
 					{
 						"propertyName": "Initially Deferrable",
 						"propertyKeyword": "initiallyDeferrable",
+						"enableForReference": true,
 						"propertyType": "checkbox",
 						"propertyTooltip": "Constraint enforcement is deferred."
 					},
 					{
 						"propertyName": "No rely",
 						"propertyKeyword": "noRely",
+						"enableForReference": true,
 						"propertyType": "checkbox",
 						"propertyTooltip": "Databricks does not exploit the constraint to rewrite a query."
 					}
