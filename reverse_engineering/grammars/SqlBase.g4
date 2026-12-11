@@ -178,7 +178,7 @@ statement
         (OPTIONS tablePropertyList)?                                   #createTempViewUsing
     | CREATE (OR REPLACE)? MATERIALIZED VIEW (IF NOT EXISTS)?
         multipartIdentifier identifierCommentList?
-        ('(' colTypeList ')')? createTableClauses
+        ('(' colTypeList (',' tableConstraint)* ')')? createTableClauses
         AS selectStmt=query                                            #createMaterializedView
     | ALTER VIEW multipartIdentifier AS? query                         #alterViewQuery
     | CREATE (OR REPLACE)? TEMPORARY? FUNCTION (IF NOT EXISTS)?
@@ -568,6 +568,7 @@ fromStatementBody
       whereClause?
       aggregationClause?
       havingClause?
+      qualifyClause?
       windowClause?
       queryOrganization
     ;
@@ -582,6 +583,7 @@ querySpecification
       whereClause?
       aggregationClause?
       havingClause?
+      qualifyClause?
       windowClause?                                                         #regularQuerySpecification
     ;
 
@@ -638,6 +640,10 @@ whereClause
 
 havingClause
     : HAVING booleanExpression
+    ;
+
+qualifyClause
+    : QUALIFY booleanExpression
     ;
 
 hint
@@ -1312,6 +1318,7 @@ ansiNonReserved
     | PRINCIPALS
     | PROPERTIES
     | PURGE
+    | QUALIFY
     | QUERY
     | RANGE
     | RECORDREADER
@@ -1583,6 +1590,7 @@ nonReserved
     | PRINCIPALS
     | PROPERTIES
     | PURGE
+    | QUALIFY
     | QUERY
     | RANGE
     | RECORDREADER
@@ -1872,6 +1880,7 @@ PRIMARY: P R I M A R Y;
 PRINCIPALS: P R I N C I P A L S;
 PROPERTIES: P R O P E R T I E S;
 PURGE: P U R G E;
+QUALIFY: Q U A L I F Y;
 QUERY: Q U E R Y;
 RANGE: R A N G E;
 RECORDREADER: R E C O R D R E A D E R;

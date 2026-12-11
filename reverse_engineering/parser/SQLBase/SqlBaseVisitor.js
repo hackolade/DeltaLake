@@ -781,6 +781,11 @@ class SqlBaseVisitor extends antlr4.tree.ParseTreeVisitor {
 		return this.visitChildren(ctx);
 	}
 
+	// Visit a parse tree produced by SqlBaseParser#qualifyClause.
+	visitQualifyClause(ctx) {
+		return this.visitChildren(ctx);
+	}
+
 	// Visit a parse tree produced by SqlBaseParser#hint.
 	visitHint(ctx) {
 		return this.visitChildren(ctx);
