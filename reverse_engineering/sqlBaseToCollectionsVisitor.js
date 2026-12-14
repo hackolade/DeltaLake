@@ -593,7 +593,14 @@ const getLabelValue = (context, label) => {
 };
 
 const getCommentValue = (context, label) => {
-	const comment = context[label]?.text ? removeValueQuotes(context[label]?.text) : '';
+	const text = context[label]?.text;
+
+	if (!text) {
+		return '';
+	}
+
+	const quote = text[0];
+	const comment = removeValueQuotes(text).replaceAll(quote + quote, quote);
 
 	return removeEscapingBackSlash(comment);
 };

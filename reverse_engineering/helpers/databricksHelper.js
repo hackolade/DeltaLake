@@ -14,50 +14,6 @@ const getEntityCreateStatement = (connectionInfo, dbName, entityName, logger, dd
 	);
 };
 
-/**
- * `SHOW DATABASES` runs on the workspace default catalog, the user is not always have access to;
- * use actual catalog name if specified
- */
-const probeCatalogsOrSchemas = async ({ connectionInfo, sparkVersion, logger }) => {
-	if (!isSupportUnityCatalog(sparkVersion)) {
-		return fetchRequestHelper.fetchClusterDatabasesNames({ connectionInfo, logger });
-	}
-
-	if (!connectionInfo.catalogName) {
-		const catalogNames = await fetchRequestHelper.fetchClusterCatalogNames({ connectionInfo, logger });
-		logger.log('info', catalogNames, 'Catalogs');
-		return [];
-	}
-
-	await fetchRequestHelper.useCatalog({ connectionInfo, logger });
-
-	if (connectionInfo.databaseName) {
-		return [connectionInfo.databaseName];
-	}
-
-	return fetchRequestHelper.fetchClusterDatabasesNames({ connectionInfo, logger });
-};
-
-const getFirstDatabaseCollectionName = async (connectionInfo, sparkVersion, logger) => {
-	const databasesNames = await probeCatalogsOrSchemas({ connectionInfo, sparkVersion, logger });
-	if (_.isEmpty(databasesNames)) {
-		return;
-	}
-
-	logger.log('info', databasesNames, `Schemas`);
-
-	const firstDatabaseName = _.first(databasesNames);
-
-	const tableNames = await fetchRequestHelper.fetchClusterTablesNames({
-		dbName: firstDatabaseName,
-		connectionInfo,
-		logger,
-	});
-	logger.log('info', tableNames, `Tables list in ${firstDatabaseName} schema`);
-	const viewNames = await getDatabaseViewNames(firstDatabaseName, connectionInfo, sparkVersion, logger);
-	logger.log('info', viewNames, `Views list in ${firstDatabaseName} schema`);
-};
-
 const fetchViewNamesFallback = async (dbName, connectionInfo, logger) => {
 	try {
 		const viewNamesResponse = await fetchRequestHelper.fetchDatabaseViewsNamesViaPython({
@@ -73,9 +29,9 @@ const fetchViewNamesFallback = async (dbName, connectionInfo, logger) => {
 	}
 };
 
-const fetchViewNames = (dbName, connectionInfo, logger) => {
+const fetchViewNames = async (dbName, connectionInfo, logger) => {
 	try {
-		return fetchRequestHelper.fetchDatabaseViewsNames({ dbName, connectionInfo, logger });
+		return await fetchRequestHelper.fetchDatabaseViewsNames({ dbName, connectionInfo, logger });
 	} catch (error) {
 		logger.log(
 			'warning',
@@ -100,14 +56,19 @@ const getDatabaseViewNames = async (dbName, connectionInfo, sparkVersion, logger
 	return { views, viewNames };
 };
 
-const getDatabaseCollectionNames = async (connectionInfo, sparkVersion, logger) => {
+const SYSTEM_SCHEMAS = new Set(['information_schema']);
+
+const getDatabaseCollectionNames = async (connectionInfo, sparkVersion, logger, { includeSystemCollection } = {}) => {
 	if (isSupportUnityCatalog(sparkVersion)) {
 		await fetchRequestHelper.useCatalog({ connectionInfo, logger });
 	}
 
-	const databasesNames = connectionInfo.databaseName
+	const allDatabasesNames = connectionInfo.databaseName
 		? [connectionInfo.databaseName]
 		: await fetchRequestHelper.fetchClusterDatabasesNames({ connectionInfo, logger });
+	const databasesNames = includeSystemCollection
+		? allDatabasesNames
+		: allDatabasesNames.filter(dbName => !SYSTEM_SCHEMAS.has(String(dbName).toLowerCase()));
 
 	const databases = await async.mapLimit(databasesNames, 30, async dbName => {
 		let tablesResult;
@@ -193,15 +154,18 @@ const getEntitiesDDL = (connectionInfo, databasesNames, collectionsNames, sparkV
 		logger.log('info', { db: entity.dbName, entity: entityName }, 'Getting entity DDL');
 
 		const resolvedCatalogName = _.get(clusterData, [entity.dbName, 'dbProperties', 'catalogName']);
-		const ddlStatement = await getEntityCreateStatement(connectionInfo, entity.dbName, entityName, logger, {
-			resolvedCatalogName,
-		});
 
-		logger.log('info', { db: entity.dbName, entity: entityName }, 'DDL retrieved successfully');
+		try {
+			const ddl = await getEntityCreateStatement(connectionInfo, entity.dbName, entityName, logger, {
+				resolvedCatalogName,
+			});
 
-		return {
-			[`${entity.dbName}.${entityName}`]: ddlStatement,
-		};
+			logger.log('info', { db: entity.dbName, entity: entityName }, 'DDL retrieved successfully');
+
+			return { dbName: entity.dbName, entityName, ddl };
+		} catch (error) {
+			return { dbName: entity.dbName, entityName, ddl: '', reason: error.message };
+		}
 	});
 };
 
@@ -216,7 +180,6 @@ const getClusterData = (connectionInfo, databasesNames, collectionsNames, isMana
 };
 
 module.exports = {
-	getFirstDatabaseCollectionName,
 	getDatabaseCollectionNames,
 	getClusterStateInfo,
 	getClusterData,

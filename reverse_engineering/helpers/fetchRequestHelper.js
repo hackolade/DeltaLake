@@ -9,6 +9,7 @@ const {
 	getClusterFieldMetadataBatch,
 	getTableSchemaColumnsForDdlFallback,
 	getViewNamesCommand,
+	getEntityNamesPageCommand,
 } = require('./pythonScriptGeneratorHelper');
 const { splitTableAndViewNames, removeParentheses } = require('./utils');
 const { generateSamplesScript } = require('../../forward_engineering/sampleGeneration/sampleGenerationService');
@@ -20,6 +21,7 @@ const {
 	FIELD_METADATA_COLUMN_BATCH_SIZE,
 	FIELD_METADATA_TABLE_GROUP_SIZE,
 	SPARK_LANGUAGE,
+	RE_WARNING_CODE,
 } = require('../../shared/constants');
 const { prepareName } = require('../../shared/general');
 const BATCH_SIZE = 5000;
@@ -268,9 +270,10 @@ const fetchEntitySchema = async ({ connectionInfo, dbName, entityName, logger })
 
 		throw {
 			type: 'warning',
-			code: 'VIEW_SCHEMA_ERROR',
+			code: RE_WARNING_CODE.VIEW_SCHEMA_ERROR,
 			dbName,
 			entityName,
+			reason: e.message,
 		};
 	}
 };
@@ -390,8 +393,73 @@ const fetchClusterDatabasesNames = async ({ connectionInfo, logger }) => {
 	return _.flattenDeep(result);
 };
 
+// pages are read one after another: the last page is only known when a page comes back shorter than the page size
+const fetchEntityNamesPaged = async ({ entityType, dbName, connectionInfo, logger, pageSize, offset = 0 }) => {
+	// the Python context does not share the SQL session catalog: qualify the schema
+	const qualifiedDbName = connectionInfo.catalogName
+		? `\`${connectionInfo.catalogName}\`.\`${dbName}\``
+		: `\`${dbName}\``;
+
+	const raw = await executeCommand({
+		connectionInfo,
+		command: getEntityNamesPageCommand({
+			qualifiedDbName,
+			entityType,
+			offset,
+			pageSize,
+		}),
+		language: SPARK_LANGUAGE.python,
+		logger,
+	});
+	const output = coercePythonNotebookOutput(raw);
+
+	if (isNotebookOutputTruncation(output)) {
+		throw new Error(
+			`The list of ${entityType} in schema "${dbName}" is incomplete: Databricks truncated the output.`,
+		);
+	}
+
+	const page = JSON.parse(output);
+
+	if (page.length < pageSize) {
+		return page;
+	}
+
+	const nextPages = await fetchEntityNamesPaged({
+		entityType,
+		dbName,
+		connectionInfo,
+		logger,
+		pageSize,
+		offset: offset + pageSize,
+	});
+
+	return [...page, ...nextPages];
+};
+
+const fetchEntityNames = async ({ entityType, dbName, connectionInfo, logger }) => {
+	let isTruncated = false;
+	const result = await executeCommand({
+		connectionInfo,
+		command: `SHOW ${entityType.toUpperCase()} IN \`${dbName}\``,
+		logger,
+		onTruncated: () => {
+			isTruncated = true;
+		},
+	});
+
+	if (!isTruncated) {
+		return result;
+	}
+
+	logger.log('info', '', `${entityType} list of ${dbName} schema was truncated by Databricks; reading it by pages.`);
+
+	// the cap of a SQL command result is set by the workspace admin: the size of the truncated result is the cap
+	return fetchEntityNamesPaged({ entityType, dbName, connectionInfo, logger, pageSize: result.length });
+};
+
 const fetchDatabaseViewsNames = ({ dbName, connectionInfo, logger }) =>
-	executeCommand({ connectionInfo, command: `SHOW VIEWS IN \`${dbName}\``, logger });
+	fetchEntityNames({ entityType: 'views', dbName, connectionInfo, logger });
 
 const fetchDatabaseViewsNamesViaPython = ({ dbName, connectionInfo, logger }) =>
 	executeCommand({
@@ -402,7 +470,7 @@ const fetchDatabaseViewsNamesViaPython = ({ dbName, connectionInfo, logger }) =>
 	});
 
 const fetchClusterTablesNames = ({ dbName, connectionInfo, logger }) =>
-	executeCommand({ connectionInfo, command: `SHOW TABLES IN \`${dbName}\``, logger });
+	fetchEntityNames({ entityType: 'tables', dbName, connectionInfo, logger });
 
 const fetchClusterData = async (
 	connectionInfo,
@@ -801,7 +869,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 
 		if (!isOutputLimitExceeded(msg)) {
 			logger.log('error', error, `Error during retrieve create table DDL statement. Table name: ${entityName}`);
-			return '';
+			throw error;
 		}
 
 		logger.log(
@@ -814,7 +882,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 
 		if (!parts) {
 			logger.log('warning', { entityName }, 'Cannot parse schema/table for DDL fallback.');
-			return '';
+			throw error;
 		}
 
 		const catalogForFqn = ddlOptions.resolvedCatalogName || connectionInfo.catalogName;
@@ -837,7 +905,7 @@ const fetchCreateStatementRequest = async (entityName, connectionInfo, logger, d
 			return buildMinimalCreateTableFromSchema(entityName, columns);
 		} catch (fallbackError) {
 			logger.log('error', fallbackError, `DDL fallback failed for ${entityName}`);
-			return '';
+			throw fallbackError;
 		}
 	}
 };
@@ -939,7 +1007,7 @@ const destroyContext = (connectionInfo, contextId) => {
 		});
 };
 
-const runCommand = ({ connectionInfo, contextId, command, language, logger }) => {
+const runCommand = ({ connectionInfo, contextId, command, language, logger, onTruncated }) => {
 	const { clusterId } = connectionInfo;
 	const query = connectionInfo.host + '/api/1.2/commands/execute';
 
@@ -982,7 +1050,7 @@ const runCommand = ({ connectionInfo, contextId, command, language, logger }) =>
 			query.search = new URLSearchParams(params).toString();
 
 			const options = getRequestOptions(connectionInfo);
-			const request = () => getCommandExecutionResult({ query, options, commandOptions });
+			const request = () => getCommandExecutionResult({ query, options, commandOptions, onTruncated });
 
 			// The query timeout (from global RE `queryRequestTimeout` option) applies to the command's own run time:
 			// time spent queued behind other commands of the context does not count against it.
@@ -1055,7 +1123,7 @@ const getPythonSparkConfig = config => {
 		.join('\n');
 };
 
-const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql, logger }) => {
+const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql, logger, onTruncated }) => {
 	return createContext(connectionInfo, language).then(async contextId => {
 		const payload = {
 			connectionInfo,
@@ -1078,7 +1146,7 @@ const executeCommand = ({ connectionInfo, command, language = SPARK_LANGUAGE.sql
 			}
 		}
 
-		return await runCommand({ ...payload, command });
+		return await runCommand({ ...payload, command, onTruncated });
 	});
 };
 
@@ -1110,7 +1178,7 @@ const getCommandExecutionErrorDetail = body => {
 	}
 };
 
-const getCommandExecutionResult = ({ query, options, commandOptions }) => {
+const getCommandExecutionResult = ({ query, options, commandOptions, onTruncated }) => {
 	return fetch(query, options)
 		.then(async response => {
 			const responseBody = await response.text();
@@ -1138,6 +1206,11 @@ const getCommandExecutionResult = ({ query, options, commandOptions }) => {
 						description: commandOptions,
 					};
 				}
+				if (body.results.truncated) {
+					// the Command Execution API caps table results (rows/bytes) and flags it with `truncated`
+					onTruncated?.();
+				}
+
 				return body.results.data;
 			}
 
@@ -1212,17 +1285,15 @@ const convertDbProperties = (dbProperties = '') => {
 		.join(',\n');
 };
 
-const getFetchForUnityTags =
-	({ connectionInfo, logger }) =>
-	async command => {
-		try {
-			return await executeCommand({ connectionInfo, command, logger });
-		} catch (error) {
-			logger.log('error', error, 'Error during retrieve tags');
+const fetchUnityTagsForSingleLevel = async ({ connectionInfo, command, logger }) => {
+	try {
+		return { tags: await executeCommand({ connectionInfo, command, logger }) };
+	} catch (error) {
+		logger.log('error', error, 'Error during retrieve tags');
 
-			return [];
-		}
-	};
+		return { tags: [], reason: error.message };
+	}
+};
 
 const escapeSqlString = value => String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
@@ -1243,30 +1314,30 @@ const buildTagsQuery = (tableName, catalogName, schemaNames) => {
 	return `SELECT * FROM system.information_schema.${tableName}${whereClause};`;
 };
 
+/**
+ * A level whose tags cannot be read gets no tags and an entry in `errors`.
+ */
 const fetchTagsForUnityCatalogs = async (connectionInfo, logger, { catalogName, schemaNames } = {}) => {
-	try {
-		const fetchUnityTagsForSingleLevel = getFetchForUnityTags({ connectionInfo, logger });
+	const fetchLevel = tableName =>
+		fetchUnityTagsForSingleLevel({
+			connectionInfo,
+			command: buildTagsQuery(tableName, catalogName, schemaNames),
+			logger,
+		});
 
-		const catalogTagsQuery = buildTagsQuery('catalog_tags', catalogName, schemaNames);
-		const schemaTagsQuery = buildTagsQuery('schema_tags', catalogName, schemaNames);
-		const tableTagsQuery = buildTagsQuery('table_tags', catalogName, schemaNames);
-		const columnTagsQuery = buildTagsQuery('column_tags', catalogName, schemaNames);
+	const levels = {
+		catalogTags: await fetchLevel('catalog_tags'),
+		schemaTags: await fetchLevel('schema_tags'),
+		tableTags: await fetchLevel('table_tags'),
+		columnTags: await fetchLevel('column_tags'),
+	};
 
-		const catalogTags = await fetchUnityTagsForSingleLevel(catalogTagsQuery);
-		const schemaTags = await fetchUnityTagsForSingleLevel(schemaTagsQuery);
-		const tableTags = await fetchUnityTagsForSingleLevel(tableTagsQuery);
-		const columnTags = await fetchUnityTagsForSingleLevel(columnTagsQuery);
-
-		return {
-			catalogTags,
-			schemaTags,
-			tableTags,
-			columnTags,
-		};
-	} catch (error) {
-		logger.log('error', error, 'Error during retrieve tags');
-		return {};
-	}
+	return {
+		tags: _.mapValues(levels, level => level.tags),
+		errors: Object.entries(levels)
+			.filter(([, level]) => level.reason !== undefined)
+			.map(([level, { reason }]) => ({ level, reason })),
+	};
 };
 
 module.exports = {

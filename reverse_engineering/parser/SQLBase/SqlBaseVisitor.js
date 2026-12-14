@@ -551,6 +551,11 @@ class SqlBaseVisitor extends antlr4.tree.ParseTreeVisitor {
 		return this.visitChildren(ctx);
 	}
 
+	// Visit a parse tree produced by SqlBaseParser#collationSpec.
+	visitCollationSpec(ctx) {
+		return this.visitChildren(ctx);
+	}
+
 	// Visit a parse tree produced by SqlBaseParser#refreshClause.
 	visitRefreshClause(ctx) {
 		return this.visitChildren(ctx);
@@ -773,6 +778,11 @@ class SqlBaseVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by SqlBaseParser#havingClause.
 	visitHavingClause(ctx) {
+		return this.visitChildren(ctx);
+	}
+
+	// Visit a parse tree produced by SqlBaseParser#qualifyClause.
+	visitQualifyClause(ctx) {
 		return this.visitChildren(ctx);
 	}
 
@@ -1143,6 +1153,11 @@ class SqlBaseVisitor extends antlr4.tree.ParseTreeVisitor {
 
 	// Visit a parse tree produced by SqlBaseParser#cast.
 	visitCast(ctx) {
+		return this.visitChildren(ctx);
+	}
+
+	// Visit a parse tree produced by SqlBaseParser#collate.
+	visitCollate(ctx) {
 		return this.visitChildren(ctx);
 	}
 

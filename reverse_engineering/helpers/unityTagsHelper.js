@@ -1,3 +1,4 @@
+const _ = require('lodash');
 const fetchRequestHelper = require('./fetchRequestHelper');
 const normalizeTag = (tagArray, level) => {
 	let normalizedTag = {};
@@ -30,25 +31,12 @@ const normalizeTag = (tagArray, level) => {
 };
 
 const getNormalizedUnityTags = async (connectionInfo, logger, scope) => {
-	const rawUnityTags = await fetchRequestHelper.fetchTagsForUnityCatalogs(connectionInfo, logger, scope);
-	const levels = Object.keys(rawUnityTags);
+	const { tags, errors } = await fetchRequestHelper.fetchTagsForUnityCatalogs(connectionInfo, logger, scope);
 
-	if (!levels?.length) {
-		return {
-			catalogTags: [],
-			schemaTags: [],
-			tableTags: [],
-			columnTags: [],
-		};
-	}
-
-	return levels.reduce((builtTags, currentLevel) => {
-		builtTags[currentLevel] = rawUnityTags[currentLevel].map(rawUnityTag => {
-			return normalizeTag(rawUnityTag, currentLevel);
-		});
-
-		return builtTags;
-	}, {});
+	return {
+		tags: _.mapValues(tags, (rawTags, level) => rawTags.map(rawUnityTag => normalizeTag(rawUnityTag, level))),
+		errors,
+	};
 };
 
 const applyUnityTagsToTableProperties = (columnTags, properties) => {

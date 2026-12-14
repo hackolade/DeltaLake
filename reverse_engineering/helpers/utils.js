@@ -50,6 +50,20 @@ const getErrorMessage = (error = {}) => {
 		return 'Cannot connect to workspace. Please check the Workspace URL or network connection.';
 	}
 
+	try {
+		const parsedMessage = JSON.parse(error.message);
+
+		if (typeof parsedMessage?.error === 'string') {
+			return parsedMessage.error;
+		}
+	} catch {
+		/* the message is not a JSON */
+	}
+
+	if (typeof error.description?.error === 'string') {
+		return error.description.error;
+	}
+
 	return error.message || 'Reverse Engineering error';
 };
 
