@@ -12,8 +12,16 @@ const {
 const { getCheckConstraint } = require('./constrainthelper');
 const { prepareName } = require('../../shared/general');
 
-const getStructChild = (name, type, comment) =>
-	`${prepareName(name)}: ${type}` + (comment ? ` COMMENT '${encodeStringLiteral(comment)}'` : '');
+const getCollationStatement = ({ type, collation }) => {
+	// arrays and maps already have the collation of their elements inside the type
+	const isCollationInType = type?.includes(' COLLATE ');
+
+	return collation && !isCollationInType ? ` COLLATE ${collation}` : '';
+};
+
+const getStructChild = ({ name, type, comment, collation }) =>
+	`${prepareName(name)}: ${type}${getCollationStatement({ type, collation })}` +
+	(comment ? ` COMMENT '${encodeStringLiteral(comment)}'` : '');
 
 const getStructChildProperties = (getTypeByProperty, definitions) => property => {
 	const childProperties = Object.keys(property.properties || {});
@@ -25,11 +33,12 @@ const getStructChildProperties = (getTypeByProperty, definitions) => property =>
 			const childProperty = property.properties[propertyName];
 			const name = getName(childProperty) || propertyName;
 			const isActivated = childProperty.isActivated !== false;
-			const structChild = getStructChild(
+			const structChild = getStructChild({
 				name,
-				getTypeByProperty(childProperty),
-				getDescription(definitions, childProperty),
-			);
+				type: getTypeByProperty(childProperty),
+				comment: getDescription(definitions, childProperty),
+				collation: childProperty.collation,
+			});
 			if (isActivated) {
 				activatedProps.push(structChild);
 			} else {
@@ -40,12 +49,12 @@ const getStructChildProperties = (getTypeByProperty, definitions) => property =>
 
 	if (Array.isArray(property.oneOf)) {
 		const unions = getUnionFromOneOf(getTypeByProperty)(property);
-		activatedProps.push(...Object.keys(unions).map(name => getStructChild(name, unions[name])));
+		activatedProps.push(...Object.keys(unions).map(name => getStructChild({ name, type: unions[name] })));
 	}
 
 	if (Array.isArray(property.allOf)) {
 		const unions = getUnionFromAllOf(getTypeByProperty)(property);
-		activatedProps.push(...Object.keys(unions).map(name => getStructChild(name, unions[name])));
+		activatedProps.push(...Object.keys(unions).map(name => getStructChild({ name, type: unions[name] })));
 	}
 
 	if (!activatedProps.length) {
@@ -419,8 +428,7 @@ const getColumnStatement = ({
 	const constraintsStatement = constraints ? getColumnConstraintsStatement(constraints) : '';
 	const isColumnActivated = isParentActivated ? isActivated : true;
 	const maskingStatement = maskingFunction ? ` MASK ${maskingFunction}` : '';
-	const isCollationInType = type?.includes(' COLLATE ');
-	const collationStatement = collation && !isCollationInType ? ` COLLATE ${collation}` : '';
+	const collationStatement = getCollationStatement({ type, collation });
 
 	return commentDeactivatedStatements(
 		`${replaceSpaceWithUnderscore(name)} ${type}${collationStatement}${generatedExpression}${maskingStatement}${constraintsStatement}${commentStatement}`,
