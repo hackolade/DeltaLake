@@ -1,6 +1,6 @@
 {
     "name": "DeltaLake",
-    "version": "0.2.62",
+    "version": "0.2.63",
     "author": "hackolade",
     "engines": {
         "hackolade": "8.11.4",
